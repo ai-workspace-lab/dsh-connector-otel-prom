@@ -1,0 +1,3 @@
+- insert:
+    - id: connector-otel-prom
+      name: '@ai-workspace-lab/dsh-connector-otel-prom'
