@@ -173,6 +173,12 @@ describe('dsh-connector-otel-prom Cordis plugin', () => {
           { status: 200 },
         )
       }
+      if (target.startsWith('https://tempo.internal.svc.plus:3200/api/traces/')) {
+        return new Response(
+          JSON.stringify({ data: [{ traceID: 'trace-plugin-1', spans: [] }] }),
+          { status: 200 },
+        )
+      }
       return new Response('not found', { status: 404 })
     })
 
@@ -217,6 +223,10 @@ describe('dsh-connector-otel-prom Cordis plugin', () => {
     const amTool = registeredTools.get('obs_alertmanager_alerts')!
     const amResult = await amTool.execute({ active: true })
     expect(amTool.output.render({}, amResult)[0]?.text).toContain('HighLatency')
+
+    const traceTool = registeredTools.get('obs_trace_query')!
+    const traceResult = await traceTool.execute({ traceId: 'trace-plugin-1' })
+    expect(traceTool.output.render({}, traceResult)[0]?.text).toContain('trace-plugin-1')
 
     // 3. HTTP status route guarded by verifyDesktop (200 vs 403) and zero secret leakage
     const statusHandler = routes.get(STATUS_ROUTE_PATH)
@@ -339,7 +349,7 @@ describe('dsh-connector-otel-prom Cordis plugin', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(registeredPackages.has(pluginName)).toBe(true)
-    expect(registeredTools.size).toBe(3)
+    expect(registeredTools.size).toBe(REGISTERED_TOOL_NAMES.length)
     expect(routes.has(STATUS_ROUTE_PATH)).toBe(true)
 
     const statusMock = createMockResponse()

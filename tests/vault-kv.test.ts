@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  buildAuthHeaders,
   buildObservabilityVaultLogicalPath,
   fetchObservabilityConfigFromVault,
   redactSecrets,
@@ -192,5 +193,47 @@ describe('vault-kv path resolution and redaction', () => {
     expect(scrubbed).not.toContain('my-secret-tok')
     expect(scrubbed).not.toContain('pass123')
     expect(scrubbed).not.toContain('=abc')
+  })
+
+  it('supports Guance df-api-key and custom api-key auth_type fields and redacts api_key', async () => {
+    const dfKey = 'dfk_super_secret_guance_key_001'
+    const fetchGuance = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            data: {
+              metrics_url: 'https://openapi.guance.com',
+              logs_url: 'https://openapi.guance.com',
+              traces_url: 'https://openapi.guance.com',
+              alertmanager_url: 'https://openapi.guance.com',
+              auth_type: 'df-api-key',
+              df_api_key: dfKey,
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    )
+
+    const cfg = await fetchObservabilityConfigFromVault({
+      vaultUrl: 'https://vault.svc.plus',
+      vaultToken: 'hvs.token-1234',
+      fetchFn: fetchGuance,
+    })
+
+    expect(cfg.authType).toBe('df-api-key')
+    expect(cfg.apiKey).toBe(dfKey)
+    expect(buildAuthHeaders(cfg)).toEqual({ 'df-api-key': dfKey })
+
+    const customHeaders = buildAuthHeaders({
+      authType: 'api-key',
+      authHeader: 'X-Custom-Obs-Key',
+      apiKey: 'custom-secret-999',
+    })
+    expect(customHeaders).toEqual({ 'x-custom-obs-key': 'custom-secret-999' })
+
+    const scrubbed = redactSecrets(`DF-API-KEY: ${dfKey}`, [dfKey])
+    expect(scrubbed).not.toContain(dfKey)
+    expect(scrubbed).toContain('[REDACTED]')
   })
 })

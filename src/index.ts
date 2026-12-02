@@ -5,6 +5,7 @@ import {
   AlertmanagerClient,
   LokiClient,
   PrometheusClient,
+  TraceClient,
 } from './clients.js'
 import type {
   AlertmanagerAlert,
@@ -21,6 +22,8 @@ import type {
   ToolExecutionContextLike,
   ToolOutputBlock,
   ToolsServiceLike,
+  TraceQueryParams,
+  TraceQueryResponse,
   WebServerLike,
 } from './types.js'
 import {
@@ -45,6 +48,7 @@ export const STATUS_ROUTE_PATH = '/plugins/connector-otel-prom/status'
 export const REGISTERED_TOOL_NAMES = [
   'obs_promql_query',
   'obs_logql_query',
+  'obs_trace_query',
   'obs_alertmanager_alerts',
 ] as const
 
@@ -110,6 +114,12 @@ export interface LogqlToolInput {
 }
 
 export interface AlertmanagerAlertsToolInput extends AlertmanagerListAlertsParams {
+  readonly scope?: string | undefined
+  readonly binding?: string | undefined
+  readonly timeoutMs?: number | undefined
+}
+
+export interface TraceQueryToolInput extends TraceQueryParams {
   readonly scope?: string | undefined
   readonly binding?: string | undefined
   readonly timeoutMs?: number | undefined
@@ -266,6 +276,31 @@ export class OtelPromConnectorService extends Service {
       fetchFn: this.#fetchFn,
     })
     return client.listAlerts(input, {
+      signal,
+      timeoutMs: input.timeoutMs,
+    })
+  }
+
+  async queryTraces(
+    input: TraceQueryToolInput = {},
+    signal?: AbortSignal,
+  ): Promise<TraceQueryResponse> {
+    const obsConfig = await this.resolveObservabilityConfig({
+      scope: input.scope,
+      binding: input.binding,
+      signal,
+      timeoutMs: input.timeoutMs,
+    })
+    if (!obsConfig.tracesUrl) {
+      throw new Error(`traces_url is not configured at Vault path "${obsConfig.logicalPath}"`)
+    }
+    const client = new TraceClient({
+      baseUrl: obsConfig.tracesUrl,
+      auth: obsConfig,
+      timeoutMs: input.timeoutMs ?? this.#config.timeoutMs,
+      fetchFn: this.#fetchFn,
+    })
+    return client.queryTraces(input, {
       signal,
       timeoutMs: input.timeoutMs,
     })
@@ -447,9 +482,47 @@ export function createObservabilityToolDefinitions(
       },
     },
     {
+      name: 'obs_trace_query',
+      description:
+        'Query distributed traces from Jaeger, VictoriaTraces, Tempo, or Guance Cloud (观测云) OpenAPI using Vault KV v2 credentials.',
+      parameters: {
+        type: 'object',
+        properties: {
+          traceId: { type: 'string', description: 'Exact trace ID to inspect.' },
+          service: { type: 'string', description: 'Service name filter.' },
+          operation: { type: 'string', description: 'Operation / span name filter.' },
+          startMs: { type: 'integer', description: 'Start timestamp in epoch milliseconds.' },
+          endMs: { type: 'integer', description: 'End timestamp in epoch milliseconds.' },
+          limit: { type: 'integer', description: 'Maximum traces/spans to return (1..200).' },
+          scope: { type: 'string', description: 'Vault observability scope override.' },
+          binding: { type: 'string', description: 'Vault observability binding name override.' },
+        },
+      },
+      output: {
+        schema: {},
+        render: renderToolOutput,
+      },
+      execute: async (args: unknown, exec?: ToolExecutionContextLike) => {
+        const input = args === undefined ? {} : asRecord(args)
+        return service.queryTraces(
+          {
+            traceId: optionalString(input, 'traceId'),
+            service: optionalString(input, 'service'),
+            operation: optionalString(input, 'operation'),
+            startMs: optionalNumber(input, 'startMs'),
+            endMs: optionalNumber(input, 'endMs'),
+            limit: optionalNumber(input, 'limit'),
+            scope: optionalString(input, 'scope'),
+            binding: optionalString(input, 'binding'),
+          },
+          exec?.signal,
+        )
+      },
+    },
+    {
       name: 'obs_alertmanager_alerts',
       description:
-        'List alerts from Prometheus Alertmanager v2 API (/api/v2/alerts) using Vault KV v2 credentials.',
+        'List alerts from Prometheus Alertmanager v2 API (/api/v2/alerts) or Guance Cloud abnormal events using Vault KV v2 credentials.',
       parameters: {
         type: 'object',
         properties: {

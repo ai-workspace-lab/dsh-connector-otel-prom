@@ -5,8 +5,11 @@ import type {
   AlertmanagerWebhookAlert,
   AlertmanagerWebhookPayload,
   LokiQueryResponse,
+  LokiStreamEntry,
   ObservabilityAuthConfig,
   PromqlQueryResponse,
+  TraceQueryParams,
+  TraceQueryResponse,
 } from './types.js'
 import {
   buildAuthHeaders,
@@ -85,17 +88,101 @@ function resolveBoundedLimit(limit: number | undefined, defaultLimit: number, ma
   return Math.min(Math.trunc(limit), maxLimit)
 }
 
-async function fetchJsonWithGuard<T>(options: {
+function isGuanceEndpoint(baseUrl: string, auth?: ObservabilityAuthConfig): boolean {
+  if (auth?.authType === 'df-api-key') return true
+  try {
+    const parsed = new URL(baseUrl)
+    const host = parsed.hostname.toLowerCase()
+    if (
+      host === 'guance.com' ||
+      host.endsWith('.guance.com') ||
+      host === 'guance.io' ||
+      host.endsWith('.guance.io') ||
+      host === 'dataflux.cn' ||
+      host.endsWith('.dataflux.cn')
+    ) {
+      return true
+    }
+    const p = parsed.pathname.toLowerCase()
+    return p.includes('/api/v1/df/') || p.includes('/api/v1/events')
+  } catch {
+    return false
+  }
+}
+
+function isVictoriaLogsEndpoint(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).pathname.toLowerCase().includes('/select/logsql')
+  } catch {
+    return false
+  }
+}
+
+function buildGuanceApiUrl(baseUrl: string, apiSuffix: string): string {
+  const parsed = new URL(baseUrl)
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  if (cleanPath.endsWith(apiSuffix)) {
+    return `${parsed.origin}${cleanPath}`
+  }
+  return `${parsed.origin}${apiSuffix}`
+}
+
+function toEpochMs(value: string | number | bigint | undefined, fallbackMs: number): number {
+  if (value === undefined) return fallbackMs
+  if (typeof value === 'bigint') {
+    if (value >= 1_000_000_000_000_000n) return Number(value / 1_000_000n)
+    if (value >= 100_000_000_000n) return Number(value)
+    return Number(value * 1000n)
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value >= 1e17) return Math.trunc(value / 1e6)
+    if (value >= 1e14) return Math.trunc(value / 1e3)
+    if (value >= 1e11) return Math.trunc(value)
+    return Math.trunc(value * 1000)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return fallbackMs
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      return toEpochMs(Number(trimmed), fallbackMs)
+    }
+    const parsed = Date.parse(trimmed)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  return fallbackMs
+}
+
+function parseStepSeconds(step: string | number | undefined): number | undefined {
+  if (step === undefined) return undefined
+  if (typeof step === 'number' && Number.isFinite(step) && step > 0) return Math.trunc(step)
+  const text = String(step).trim().toLowerCase()
+  const match = /^(\d+)(s|m|h|d)?$/.exec(text)
+  if (!match) return undefined
+  const amount = Number(match[1])
+  switch (match[2] ?? 's') {
+    case 's': return amount
+    case 'm': return amount * 60
+    case 'h': return amount * 3600
+    case 'd': return amount * 86400
+    default: return amount
+  }
+}
+
+async function fetchTextWithGuard(options: {
   readonly url: string
   readonly auth?: ObservabilityAuthConfig | undefined
   readonly timeoutMs: number
   readonly signal?: AbortSignal | undefined
   readonly fetchFn: typeof fetch
   readonly serviceLabel: string
-}): Promise<T> {
+  readonly method?: 'GET' | 'POST' | undefined
+  readonly body?: string | undefined
+  readonly contentType?: string | undefined
+}): Promise<string> {
   const secrets = collectAuthSecrets(options.auth)
   const headers: Record<string, string> = {
     accept: 'application/json',
+    ...(options.contentType ? { 'content-type': options.contentType } : {}),
     ...buildAuthHeaders(options.auth),
   }
 
@@ -118,8 +205,9 @@ async function fetchJsonWithGuard<T>(options: {
 
   try {
     const response = await options.fetchFn(options.url, {
-      method: 'GET',
+      method: options.method ?? 'GET',
       headers,
+      ...(options.body !== undefined ? { body: options.body } : {}),
       signal: controller.signal,
     })
 
@@ -141,15 +229,7 @@ async function fetchJsonWithGuard<T>(options: {
       )
     }
 
-    try {
-      return (rawText ? JSON.parse(rawText) : {}) as T
-    } catch {
-      throw new ObservabilityClientError(
-        `${options.serviceLabel} returned invalid JSON response`,
-        502,
-        'invalid_json',
-      )
-    }
+    return rawText
   } catch (err) {
     if (err instanceof ObservabilityClientError) {
       throw new ObservabilityClientError(
@@ -168,6 +248,114 @@ async function fetchJsonWithGuard<T>(options: {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', onParentAbort)
   }
+}
+
+async function fetchJsonWithGuard<T>(options: {
+  readonly url: string
+  readonly auth?: ObservabilityAuthConfig | undefined
+  readonly timeoutMs: number
+  readonly signal?: AbortSignal | undefined
+  readonly fetchFn: typeof fetch
+  readonly serviceLabel: string
+  readonly method?: 'GET' | 'POST' | undefined
+  readonly body?: unknown
+}): Promise<T> {
+  const rawText = await fetchTextWithGuard({
+    url: options.url,
+    auth: options.auth,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    fetchFn: options.fetchFn,
+    serviceLabel: options.serviceLabel,
+    method: options.method,
+    ...(options.body !== undefined
+      ? { body: JSON.stringify(options.body), contentType: 'application/json' }
+      : {}),
+  })
+  try {
+    return (rawText ? JSON.parse(rawText) : {}) as T
+  } catch {
+    throw new ObservabilityClientError(
+      `${options.serviceLabel} returned invalid JSON response`,
+      502,
+      'invalid_json',
+    )
+  }
+}
+
+interface GuanceSeriesItem {
+  readonly name?: string | undefined
+  readonly columns?: readonly string[] | undefined
+  readonly values?: readonly (readonly unknown[])[] | undefined
+  readonly tags?: Readonly<Record<string, unknown>> | undefined
+}
+
+interface GuanceQueryDataResponse {
+  readonly code?: number | undefined
+  readonly message?: string | undefined
+  readonly content?: {
+    readonly data?: readonly {
+      readonly series?: readonly GuanceSeriesItem[] | undefined
+      readonly query_error?: string | undefined
+      readonly warnings?: readonly string[] | undefined
+    }[] | undefined
+  } | undefined
+}
+
+async function executeGuanceQueryData(options: {
+  readonly baseUrl: string
+  readonly auth?: ObservabilityAuthConfig | undefined
+  readonly timeoutMs: number
+  readonly signal?: AbortSignal | undefined
+  readonly fetchFn: typeof fetch
+  readonly qtype: 'promql' | 'dql'
+  readonly q: string
+  readonly timeRange: readonly [number, number]
+  readonly interval?: number | undefined
+  readonly limit?: number | undefined
+}): Promise<readonly GuanceSeriesItem[]> {
+  const secrets = collectAuthSecrets(options.auth)
+  const payload = await fetchJsonWithGuard<GuanceQueryDataResponse>({
+    url: buildGuanceApiUrl(options.baseUrl, '/api/v1/df/query_data_v1'),
+    auth: options.auth,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    fetchFn: options.fetchFn,
+    serviceLabel: `Guance ${options.qtype.toUpperCase()}`,
+    method: 'POST',
+    body: {
+      queries: [
+        {
+          qtype: options.qtype,
+          query: {
+            q: options.q,
+            timeRange: options.timeRange,
+            ...(options.interval !== undefined ? { interval: options.interval } : {}),
+            ...(options.limit !== undefined ? { limit: options.limit } : {}),
+          },
+        },
+      ],
+    },
+  })
+
+  if (payload.code !== undefined && payload.code !== 200) {
+    throw new ObservabilityClientError(
+      redactSecrets(payload.message || `Guance query returned code ${payload.code}`, secrets),
+      502,
+      'guance_query_error',
+    )
+  }
+
+  const first = payload.content?.data?.[0]
+  if (first?.query_error) {
+    throw new ObservabilityClientError(
+      redactSecrets(first.query_error, secrets),
+      400,
+      'guance_query_error',
+    )
+  }
+
+  return first?.series ?? []
 }
 
 /**
@@ -192,6 +380,21 @@ export class PrometheusClient {
     options: RequestCallOptions = {},
   ): Promise<PromqlQueryResponse> {
     const cleanQuery = requireNonEmptyString(query, 'query')
+    if (isGuanceEndpoint(this.#baseUrl, this.#auth)) {
+      const endMs = toEpochMs(time, Date.now())
+      const series = await executeGuanceQueryData({
+        baseUrl: this.#baseUrl,
+        auth: this.#auth,
+        timeoutMs: resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs),
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        qtype: 'promql',
+        q: cleanQuery,
+        timeRange: [endMs - 300_000, endMs],
+      })
+      return normalizeGuancePromqlSeries(series, 'vector')
+    }
+
     const params = new URLSearchParams({ query: cleanQuery })
     if (time !== undefined && String(time).trim() !== '') {
       params.set('time', requireTimestampValue(time, 'time'))
@@ -232,6 +435,25 @@ export class PrometheusClient {
       ? requireTimestampValue(step, 'step')
       : requireNonEmptyString(step, 'step')
 
+    if (isGuanceEndpoint(this.#baseUrl, this.#auth)) {
+      const now = Date.now()
+      const startMs = toEpochMs(cleanStart, now - 1_800_000)
+      const endMs = toEpochMs(cleanEnd, now)
+      const interval = parseStepSeconds(cleanStep)
+      const series = await executeGuanceQueryData({
+        baseUrl: this.#baseUrl,
+        auth: this.#auth,
+        timeoutMs: resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs),
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        qtype: 'promql',
+        q: cleanQuery,
+        timeRange: [startMs, endMs],
+        interval,
+      })
+      return normalizeGuancePromqlSeries(series, 'matrix')
+    }
+
     const params = new URLSearchParams({
       query: cleanQuery,
       start: cleanStart,
@@ -261,8 +483,101 @@ export class PrometheusClient {
   }
 }
 
+function normalizeGuancePromqlSeries(
+  series: readonly GuanceSeriesItem[],
+  resultType: 'vector' | 'matrix',
+): PromqlQueryResponse {
+  const mapped = series.map((item) => {
+    const columns = item.columns ?? []
+    const timeIdx = columns.indexOf('time') >= 0 ? columns.indexOf('time') : 0
+    const valueIdx = columns.length > 1 ? columns.length - 1 : 0
+    const metricLabels = {
+      ...(item.name ? { __name__: item.name } : {}),
+      ...toStringRecord(item.tags),
+    }
+    const points = (item.values ?? []).map((row) => {
+      const tsSec = Math.trunc(toEpochMs(row[timeIdx] as string | number, 0) / 1000)
+      return [tsSec, String(row[valueIdx] ?? '0')] as [number, string]
+    })
+    if (resultType === 'vector') {
+      return {
+        metric: metricLabels,
+        value: points[points.length - 1] ?? [0, '0'],
+      }
+    }
+    return {
+      metric: metricLabels,
+      values: points,
+    }
+  })
+  return {
+    status: 'success',
+    data: {
+      resultType,
+      result: mapped,
+    },
+  }
+}
+
+function normalizeGuanceLogSeries(series: readonly GuanceSeriesItem[], limit: number): LokiQueryResponse {
+  const streams: LokiStreamEntry[] = []
+  let remaining = limit
+  for (const item of series) {
+    if (remaining <= 0) break
+    const columns = item.columns ?? []
+    const timeIdx = columns.indexOf('time')
+    const msgIdx = columns.indexOf('message') >= 0 ? columns.indexOf('message') : columns.indexOf('msg')
+    const stream = toStringRecord(item.tags)
+    if (item.name) stream.__name__ = item.name
+    const values: Array<[string, string]> = []
+    for (const row of item.values ?? []) {
+      if (remaining <= 0) break
+      const tsMs = timeIdx >= 0 ? toEpochMs(row[timeIdx] as string | number, Date.now()) : Date.now()
+      const line = msgIdx >= 0 && row[msgIdx] !== undefined
+        ? String(row[msgIdx])
+        : JSON.stringify(
+            Object.fromEntries(columns.map((col, idx) => [col, row[idx]])),
+          )
+      values.push([`${tsMs}000000`, line])
+      remaining -= 1
+    }
+    streams.push({ stream, values })
+  }
+  return {
+    status: 'success',
+    data: {
+      resultType: 'streams',
+      result: streams,
+    },
+  }
+}
+
+function normalizeVictoriaLogsNdjson(rawText: string, limit: number): LokiQueryResponse {
+  const values: Array<[string, string]> = []
+  for (const line of rawText.split(/\r?\n/)) {
+    if (values.length >= limit) break
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const row = JSON.parse(trimmed) as Record<string, unknown>
+      const tsMs = toEpochMs(row._time as string | number | undefined, Date.now())
+      const msg = typeof row._msg === 'string' ? row._msg : trimmed
+      values.push([`${tsMs}000000`, msg])
+    } catch {
+      values.push([`${Date.now()}000000`, trimmed])
+    }
+  }
+  return {
+    status: 'success',
+    data: {
+      resultType: 'streams',
+      result: values.length > 0 ? [{ stream: { source: 'victorialogs' }, values }] : [],
+    },
+  }
+}
+
 /**
- * Grafana Loki LogQL HTTP API client.
+ * Grafana Loki / VictoriaLogs / Guance Logs HTTP API client.
  */
 export class LokiClient {
   readonly #baseUrl: string
@@ -288,6 +603,55 @@ export class LokiClient {
     const cleanStart = requireTimestampValue(startNs, 'startNs')
     const cleanEnd = requireTimestampValue(endNs, 'endNs')
     const boundedLimit = resolveBoundedLimit(limit, DEFAULT_LOKI_LIMIT, MAX_LOKI_LIMIT)
+
+    if (isGuanceEndpoint(this.#baseUrl, this.#auth)) {
+      const now = Date.now()
+      const startMs = toEpochMs(cleanStart, now - 1_800_000)
+      const endMs = toEpochMs(cleanEnd, now)
+      const trimmed = cleanQuery.trim()
+      const dql = /^L(::|\()/.test(trimmed)
+        ? trimmed
+        : `L::re('.*'):(time, service, status, message) { message = re('${trimmed.replace(/'/g, "\\'")}') }`
+      const series = await executeGuanceQueryData({
+        baseUrl: this.#baseUrl,
+        auth: this.#auth,
+        timeoutMs: resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs),
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        qtype: 'dql',
+        q: dql,
+        timeRange: [startMs, endMs],
+        limit: boundedLimit,
+      })
+      return normalizeGuanceLogSeries(series, boundedLimit)
+    }
+
+    if (isVictoriaLogsEndpoint(this.#baseUrl)) {
+      const now = Date.now()
+      const startIso = new Date(toEpochMs(cleanStart, now - 1_800_000)).toISOString()
+      const endIso = new Date(toEpochMs(cleanEnd, now)).toISOString()
+      const targetUrl = this.#baseUrl.endsWith('/select/logsql/query')
+        ? this.#baseUrl
+        : `${this.#baseUrl}/query`
+      const form = new URLSearchParams({
+        query: cleanQuery,
+        start: startIso,
+        end: endIso,
+        limit: String(boundedLimit),
+      })
+      const rawText = await fetchTextWithGuard({
+        url: targetUrl,
+        auth: this.#auth,
+        timeoutMs: resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs),
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        serviceLabel: 'VictoriaLogs',
+        method: 'POST',
+        body: form.toString(),
+        contentType: 'application/x-www-form-urlencoded',
+      })
+      return normalizeVictoriaLogsNdjson(rawText, boundedLimit)
+    }
 
     const params = new URLSearchParams({
       query: cleanQuery,
@@ -322,7 +686,134 @@ export class LokiClient {
 }
 
 /**
- * Prometheus Alertmanager v2 API client.
+ * Distributed Trace client supporting Jaeger / VictoriaTraces / Tempo / Guance OpenAPI.
+ */
+export class TraceClient {
+  readonly #baseUrl: string
+  readonly #auth: ObservabilityAuthConfig | undefined
+  readonly #defaultTimeoutMs: number
+  readonly #fetchFn: typeof fetch
+
+  constructor(options: BaseClientOptions) {
+    this.#baseUrl = validateEndpointUrl(options.baseUrl, 'traces_url')
+    this.#auth = options.auth
+    this.#defaultTimeoutMs = resolveTimeoutMs(options.timeoutMs)
+    this.#fetchFn = options.fetchFn ?? fetch
+  }
+
+  async queryTraces(
+    params: TraceQueryParams = {},
+    options: RequestCallOptions = {},
+  ): Promise<TraceQueryResponse> {
+    const timeoutMs = resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs)
+    const boundedLimit = resolveBoundedLimit(params.limit, 20, 200)
+
+    if (isGuanceEndpoint(this.#baseUrl, this.#auth)) {
+      const now = Date.now()
+      const endMs = params.endMs ?? now
+      const startMs = params.startMs ?? endMs - 3_600_000
+      const filters: string[] = []
+      if (params.traceId?.trim()) {
+        filters.push(`trace_id = '${params.traceId.trim().replace(/'/g, "\\'")}'`)
+      }
+      if (params.service?.trim()) {
+        filters.push(`service = '${params.service.trim().replace(/'/g, "\\'")}'`)
+      }
+      if (params.operation?.trim()) {
+        filters.push(`operation = '${params.operation.trim().replace(/'/g, "\\'")}'`)
+      }
+      const whereClause = filters.length > 0 ? ` { ${filters.join(' AND ')} }` : ''
+      const dql = `T::re('.*'):(time, trace_id, span_id, service, operation, duration)${whereClause}`
+      const series = await executeGuanceQueryData({
+        baseUrl: this.#baseUrl,
+        auth: this.#auth,
+        timeoutMs,
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        qtype: 'dql',
+        q: dql,
+        timeRange: [startMs, endMs],
+        limit: boundedLimit,
+      })
+      return {
+        backend: 'guance',
+        traces: series,
+        raw: series,
+      }
+    }
+
+    const tracesBase = this.#baseUrl.replace(/\/api\/traces$/, '')
+    if (params.traceId?.trim()) {
+      const traceId = encodeURIComponent(params.traceId.trim())
+      const payload = await fetchJsonWithGuard<{ readonly data?: unknown; readonly batches?: unknown }>({
+        url: `${tracesBase}/api/traces/${traceId}`,
+        auth: this.#auth,
+        timeoutMs,
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        serviceLabel: 'Traces',
+      })
+      const traces = Array.isArray(payload.data)
+        ? payload.data
+        : Array.isArray(payload.batches)
+          ? payload.batches
+          : [payload]
+      return {
+        backend: Array.isArray(payload.batches) ? 'tempo' : 'jaeger',
+        traces,
+        raw: payload,
+      }
+    }
+
+    const search = new URLSearchParams({ limit: String(boundedLimit) })
+    if (params.service?.trim()) search.set('service', params.service.trim())
+    if (params.operation?.trim()) search.set('operation', params.operation.trim())
+    if (params.startMs !== undefined) search.set('start', String(Math.trunc(params.startMs) * 1000))
+    if (params.endMs !== undefined) search.set('end', String(Math.trunc(params.endMs) * 1000))
+
+    const payload = await fetchJsonWithGuard<{ readonly data?: unknown; readonly traces?: unknown }>({
+      url: `${tracesBase}/api/traces?${search.toString()}`,
+      auth: this.#auth,
+      timeoutMs,
+      signal: options.signal,
+      fetchFn: this.#fetchFn,
+      serviceLabel: 'Traces',
+    })
+    const traces = Array.isArray(payload.data)
+      ? payload.data
+      : Array.isArray(payload.traces)
+        ? payload.traces
+        : []
+    return {
+      backend: Array.isArray(payload.traces) && !Array.isArray(payload.data) ? 'tempo' : 'jaeger',
+      traces,
+      raw: payload,
+    }
+  }
+}
+
+interface GuanceAbnormalEventItem {
+  readonly __docid?: string | undefined
+  readonly date?: number | undefined
+  readonly status?: string | undefined
+  readonly lastStatus?: string | undefined
+  readonly title?: string | undefined
+  readonly message?: string | undefined
+  readonly df_source?: string | undefined
+  readonly customTags?: Readonly<Record<string, unknown>> | undefined
+}
+
+interface GuanceAbnormalListResponse {
+  readonly code?: number | undefined
+  readonly message?: string | undefined
+  readonly content?: {
+    readonly total_count?: number | undefined
+    readonly data?: readonly GuanceAbnormalEventItem[] | undefined
+  } | undefined
+}
+
+/**
+ * Prometheus Alertmanager v2 API & Guance Cloud Abnormal Events client.
  */
 export class AlertmanagerClient {
   readonly #baseUrl: string
@@ -341,6 +832,62 @@ export class AlertmanagerClient {
     params: AlertmanagerListAlertsParams = {},
     options: RequestCallOptions = {},
   ): Promise<AlertmanagerAlert[]> {
+    const boundedLimit =
+      params.limit !== undefined
+        ? resolveBoundedLimit(params.limit, MAX_ALERTMANAGER_LIMIT, MAX_ALERTMANAGER_LIMIT)
+        : MAX_ALERTMANAGER_LIMIT
+
+    if (isGuanceEndpoint(this.#baseUrl, this.#auth)) {
+      const secrets = collectAuthSecrets(this.#auth)
+      const now = Date.now()
+      const payload = await fetchJsonWithGuard<GuanceAbnormalListResponse>({
+        url: buildGuanceApiUrl(this.#baseUrl, '/api/v1/events/abnormal/list'),
+        auth: this.#auth,
+        timeoutMs: resolveTimeoutMs(options.timeoutMs, this.#defaultTimeoutMs),
+        signal: options.signal,
+        fetchFn: this.#fetchFn,
+        serviceLabel: 'Guance Alerts',
+        method: 'POST',
+        body: {
+          timeRange: [now - 48 * 3_600_000, now],
+          offset: 0,
+          limit: boundedLimit,
+          ...(params.receiver?.trim() ? { search: params.receiver.trim() } : {}),
+        },
+      })
+      if (payload.code !== undefined && payload.code !== 200) {
+        throw new ObservabilityClientError(
+          redactSecrets(payload.message || `Guance abnormal list returned code ${payload.code}`, secrets),
+          502,
+          'guance_alerts_error',
+        )
+      }
+      const items = payload.content?.data ?? []
+      return items.slice(0, boundedLimit).map((item) => {
+        const customTags = toStringRecord(item.customTags)
+        const severity = item.lastStatus || item.status || 'warning'
+        const title = item.title || item.__docid || 'Guance Event'
+        const tsMs = typeof item.date === 'number' && Number.isFinite(item.date) ? item.date : now
+        return {
+          fingerprint: item.__docid || '',
+          labels: {
+            alertname: title,
+            severity,
+            ...(item.df_source ? { source: item.df_source } : {}),
+            ...customTags,
+          },
+          annotations: {
+            summary: title,
+            ...(item.message ? { description: item.message } : {}),
+          },
+          startsAt: new Date(tsMs).toISOString(),
+          status: {
+            state: params.silenced ? 'suppressed' : 'active',
+          },
+        }
+      })
+    }
+
     const search = new URLSearchParams()
     if (params.active !== undefined) search.set('active', String(Boolean(params.active)))
     if (params.silenced !== undefined) search.set('silenced', String(Boolean(params.silenced)))
@@ -373,11 +920,6 @@ export class AlertmanagerClient {
         'invalid_alertmanager_response',
       )
     }
-
-    const boundedLimit =
-      params.limit !== undefined
-        ? resolveBoundedLimit(params.limit, MAX_ALERTMANAGER_LIMIT, MAX_ALERTMANAGER_LIMIT)
-        : MAX_ALERTMANAGER_LIMIT
 
     return (payload as AlertmanagerAlert[]).slice(0, boundedLimit)
   }

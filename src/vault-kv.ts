@@ -17,6 +17,7 @@ export const OBSERVABILITY_VAULT_SUBPATH = 'svc.plus/services/sre-agent-loop/int
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/
 const ENV_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 60_000
 const MAX_VAULT_RESPONSE_BYTES = 1024 * 1024
@@ -25,10 +26,11 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /Bearer\s+[A-Za-z0-9._~+/=-]{4,}/gi,
   /Basic\s+[A-Za-z0-9+/=]{4,}/gi,
   /(X-Vault-Token\s*[:=]\s*)\S+/gi,
+  /((?:DF-API-KEY|X-API-Key)\s*[:=]\s*)\S+/gi,
   /(Authorization\s*[:=]\s*)\S+(?:\s+\S+)?/gi,
   /\b(?:hvs|hvb|s)\.[A-Za-z0-9._-]{6,}/g,
   /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
-  /([?&](?:access_token|bearer_token|token|password|client_secret|secret|api_key|key)=)[^&\s]+/gi,
+  /([?&](?:access_token|bearer_token|token|password|client_secret|secret|api_key|df_api_key|key)=)[^&\s]+/gi,
 ]
 
 export class VaultKvError extends Error {
@@ -197,6 +199,28 @@ export function buildAuthHeaders(
       authorization: `Basic ${encoded}`,
     }
   }
+  if (auth.authType === 'df-api-key') {
+    const key = auth.apiKey?.trim() || auth.bearerToken?.trim()
+    if (!key) {
+      throw new VaultKvError('Missing df_api_key or api_key for df-api-key authentication', 400, 'missing_auth_secret')
+    }
+    return {
+      'df-api-key': key,
+    }
+  }
+  if (auth.authType === 'api-key') {
+    const key = auth.apiKey?.trim() || auth.bearerToken?.trim()
+    if (!key) {
+      throw new VaultKvError('Missing api_key for api-key authentication', 400, 'missing_auth_secret')
+    }
+    const headerName = (auth.authHeader?.trim() || 'df-api-key').toLowerCase()
+    if (!HEADER_NAME_PATTERN.test(headerName)) {
+      throw new VaultKvError('Invalid auth_header name for api-key authentication', 400, 'invalid_auth_header')
+    }
+    return {
+      [headerName]: key,
+    }
+  }
   throw new VaultKvError(`Unsupported auth_type: ${String(auth.authType)}`, 400, 'invalid_auth_type')
 }
 
@@ -210,6 +234,9 @@ export function collectAuthSecrets(
   }
   if (auth?.bearerToken?.trim()) {
     secrets.push(auth.bearerToken.trim())
+  }
+  if (auth?.apiKey?.trim()) {
+    secrets.push(auth.apiKey.trim())
   }
   if (auth?.password) {
     secrets.push(auth.password)
@@ -232,9 +259,19 @@ function readOptionalString(record: Record<string, unknown>, key: string): strin
 
 function parseAuthType(raw: string | undefined): ObservabilityAuthType {
   if (!raw) return 'none'
-  if (raw === 'none' || raw === 'bearer' || raw === 'basic') return raw
+  const normalized = raw.toLowerCase()
+  if (normalized === 'guance') return 'df-api-key'
+  if (
+    normalized === 'none' ||
+    normalized === 'bearer' ||
+    normalized === 'basic' ||
+    normalized === 'df-api-key' ||
+    normalized === 'api-key'
+  ) {
+    return normalized
+  }
   throw new VaultKvError(
-    `Unsupported Vault field auth_type "${raw}"; expected none | bearer | basic`,
+    `Unsupported Vault field auth_type "${raw}"; expected none | bearer | basic | df-api-key | api-key`,
     422,
     'invalid_auth_type',
   )
@@ -270,8 +307,14 @@ export function parseVaultKv2ObservabilityData(
   const username = readOptionalString(record, 'username')
   const password = readOptionalString(record, 'password')
   const bearerToken = readOptionalString(record, 'bearer_token')
+  const apiKey = readOptionalString(record, 'df_api_key') ?? readOptionalString(record, 'api_key')
+  const authHeader = readOptionalString(record, 'auth_header')
 
-  const secretsToRedact = [bearerToken, password]
+  if (authHeader && !HEADER_NAME_PATTERN.test(authHeader)) {
+    throw new VaultKvError('Vault field "auth_header" must be a valid HTTP header name', 422, 'invalid_auth_header')
+  }
+
+  const secretsToRedact = [bearerToken, password, apiKey]
 
   let metricsUrl: string | undefined
   let logsUrl: string | undefined
@@ -305,6 +348,13 @@ export function parseVaultKv2ObservabilityData(
       'missing_auth_secret',
     )
   }
+  if ((authType === 'df-api-key' || authType === 'api-key') && !(apiKey || bearerToken)) {
+    throw new VaultKvError(
+      `Vault secret sets auth_type="${authType}" but df_api_key / api_key is missing`,
+      422,
+      'missing_auth_secret',
+    )
+  }
 
   const metadata = (outer as { readonly metadata?: unknown }).metadata
   const version =
@@ -324,6 +374,8 @@ export function parseVaultKv2ObservabilityData(
     username,
     password,
     bearerToken,
+    apiKey,
+    authHeader,
     version,
   }
 }

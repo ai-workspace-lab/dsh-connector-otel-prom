@@ -5,6 +5,7 @@ import {
   normalizeAlertmanagerWebhook,
   ObservabilityClientError,
   PrometheusClient,
+  TraceClient,
 } from '../src/clients.js'
 
 describe('observability standards clients', () => {
@@ -231,5 +232,181 @@ describe('observability standards clients', () => {
     expect((err as ObservabilityClientError).code).toBe('request_timeout')
     expect((err as Error).message).not.toContain(secret)
     expect((err as Error).message).toContain('[REDACTED]')
+  })
+
+  it('queries Guance Cloud (观测云) metrics, logs, traces, and abnormal alerts via DF-API-KEY', async () => {
+    const dfKey = 'dfk_guance_secret_key_xyz'
+    const calls: Array<{ url: string; method: string; dfApiKey: string | null; body: unknown }> = []
+
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const target = String(url)
+      const headers = new Headers(init?.headers)
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null
+      calls.push({
+        url: target,
+        method: init?.method ?? 'GET',
+        dfApiKey: headers.get('df-api-key'),
+        body: parsedBody,
+      })
+
+      if (target === 'https://openapi.guance.com/api/v1/df/query_data_v1') {
+        const firstQuery = (parsedBody?.queries as Array<{ qtype?: string; query?: { q?: string } }> | undefined)?.[0]
+        if (firstQuery?.qtype === 'promql') {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              content: {
+                data: [
+                  {
+                    series: [
+                      {
+                        name: 'up',
+                        columns: ['time', 'up'],
+                        values: [
+                          [1700000000000, 1],
+                          [1700000060000, 1],
+                        ],
+                        tags: { host: 'node-1' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          )
+        }
+        if (firstQuery?.qtype === 'dql' && String(firstQuery.query?.q ?? '').startsWith('T::')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              content: {
+                data: [
+                  {
+                    series: [
+                      {
+                        name: 'tracing',
+                        columns: ['time', 'trace_id', 'span_id', 'service', 'operation', 'duration'],
+                        values: [[1700000001000, 'trace-abc-1', 'span-1', 'accounts', 'POST /login', 42000]],
+                        tags: { env: 'prod' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            content: {
+              data: [
+                {
+                  series: [
+                    {
+                      name: 'logging',
+                      columns: ['time', 'service', 'status', 'message'],
+                      values: [[1700000001000, 'accounts', 'error', 'upstream timeout']],
+                      tags: { host: 'node-1' },
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+
+      if (target === 'https://openapi.guance.com/api/v1/events/abnormal/list') {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            content: {
+              total_count: 1,
+              data: [
+                {
+                  __docid: 'evn_001',
+                  date: 1700000000000,
+                  status: 'critical',
+                  lastStatus: 'critical',
+                  title: 'Accounts 5xx High',
+                  message: '5xx error rate > 5%',
+                  df_source: 'monitor',
+                  customTags: { service: 'accounts', env: 'prod' },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+
+      return new Response('not found', { status: 404 })
+    })
+
+    const auth = { authType: 'df-api-key' as const, apiKey: dfKey }
+
+    const prom = new PrometheusClient({ baseUrl: 'https://openapi.guance.com', auth, fetchFn: fetchMock })
+    const promRes = await prom.queryRange('up{host="node-1"}', 1700000000, 1700000060, '60s')
+    expect(promRes.status).toBe('success')
+    expect(promRes.data?.resultType).toBe('matrix')
+
+    const logs = new LokiClient({ baseUrl: 'https://openapi.guance.com', auth, fetchFn: fetchMock })
+    const logRes = await logs.queryLogs('L::`default`:(time, service, status, message)', '1700000000000000000', '1700000060000000000', 20)
+    expect(logRes.status).toBe('success')
+    expect(logRes.data?.resultType).toBe('streams')
+    expect(logRes.data?.result).toHaveLength(1)
+
+    const traces = new TraceClient({ baseUrl: 'https://openapi.guance.com', auth, fetchFn: fetchMock })
+    const traceRes = await traces.queryTraces({ traceId: 'trace-abc-1', service: 'accounts', startMs: 1700000000000, endMs: 1700000060000 })
+    expect(traceRes.backend).toBe('guance')
+    expect(traceRes.traces).toHaveLength(1)
+
+    const alertsClient = new AlertmanagerClient({ baseUrl: 'https://openapi.guance.com', auth, fetchFn: fetchMock })
+    const alerts = await alertsClient.listAlerts({ active: true, limit: 10 })
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]?.fingerprint).toBe('evn_001')
+    expect(alerts[0]?.labels.alertname).toBe('Accounts 5xx High')
+    expect(alerts[0]?.labels.severity).toBe('critical')
+
+    expect(calls.every((c) => c.dfApiKey === dfKey && c.method === 'POST')).toBe(true)
+  })
+
+  it('queries VictoriaTraces/Jaeger standard traces_url and VictoriaLogs /select/logsql endpoints', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const target = String(url)
+      if (target === 'https://traces.svc.plus/select/jaeger/api/traces/trace-123') {
+        return new Response(
+          JSON.stringify({ data: [{ traceID: 'trace-123', spans: [{ spanID: 's1', operationName: 'GET /health' }] }] }),
+          { status: 200 },
+        )
+      }
+      if (target === 'https://logs.svc.plus/select/logsql/query') {
+        return new Response(
+          '{"_time":"2026-12-02T10:00:00Z","_msg":"db connection timeout","service":"accounts"}\n',
+          { status: 200 },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const traceClient = new TraceClient({
+      baseUrl: 'https://traces.svc.plus/select/jaeger',
+      fetchFn: fetchMock,
+    })
+    const traceRes = await traceClient.queryTraces({ traceId: 'trace-123' })
+    expect(traceRes.backend).toBe('jaeger')
+    expect(traceRes.traces).toHaveLength(1)
+
+    const vlogsClient = new LokiClient({
+      baseUrl: 'https://logs.svc.plus/select/logsql/query',
+      fetchFn: fetchMock,
+    })
+    const logsRes = await vlogsClient.queryLogs('error', '1700000000000000000', '1700000060000000000', 50)
+    expect(logsRes.status).toBe('success')
+    expect(logsRes.data?.result).toHaveLength(1)
   })
 })

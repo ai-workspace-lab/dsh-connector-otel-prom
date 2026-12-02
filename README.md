@@ -23,18 +23,20 @@ Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertm
 
 | 字段 | 必填条件 | 说明 |
 | --- | --- | --- |
-| `metrics_url` | 按需 | Prometheus / VictoriaMetrics 地址（供 `obs_promql_query`） |
-| `logs_url` | 按需 | Loki 地址（供 `obs_logql_query`） |
-| `traces_url` | 按需 | Tempo / Jaeger / OTLP Query 地址 |
-| `alertmanager_url` | 按需 | Alertmanager 地址（供 `obs_alertmanager_alerts`） |
-| `auth_type` | 可选（默认 `none`） | 支持 `none` \| `bearer` \| `basic` |
+| `metrics_url` | 按需 | Prometheus / VictoriaMetrics / 观测云 OpenAPI（如 `https://openapi.guance.com`）地址（供 `obs_promql_query`） |
+| `logs_url` | 按需 | Loki / VictoriaLogs（`/select/logsql/query`）/ 观测云 OpenAPI 地址（供 `obs_logql_query`） |
+| `traces_url` | 按需 | Tempo / Jaeger / VictoriaTraces（`/select/jaeger`）/ 观测云 OpenAPI 地址（供 `obs_trace_query`） |
+| `alertmanager_url` | 按需 | Alertmanager / 观测云 OpenAPI 地址（供 `obs_alertmanager_alerts`） |
+| `auth_type` | 可选（默认 `none`） | 支持 `none` \| `bearer` \| `basic` \| `df-api-key`（别名 `guance`） \| `api-key` |
 | `bearer_token` | `auth_type="bearer"` 时必填 | Bearer Token |
 | `username` / `password` | `auth_type="basic"` 时必填 | HTTP Basic 凭据 |
+| `df_api_key` / `api_key` | `auth_type="df-api-key"` 或 `"api-key"` 时必填 | 观测云 OpenAPI Key（通过 `DF-API-KEY` 请求头发送）或自定义 API Key |
+| `auth_header` | 可选（`auth_type="api-key"`） | 自定义 API Key 请求头名称（默认 `DF-API-KEY`） |
 
 > [!NOTE]
 > 所有端点远端强制 `https://`，仅 `127.0.0.1` / `localhost` 允许 `http://`；禁止在 URL 中直接内嵌 `username:password@`。
 
-**示例 A（Bearer 鉴权）：**
+**示例 A（开源栈 Bearer 鉴权）：**
 
 ```bash
 vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
@@ -46,7 +48,19 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
   bearer_token="<your-bearer-token>"
 ```
 
-**示例 B（本地 OrbStack / Docker Compose 无鉴权）：**
+**示例 B（接入观测云 Guance OpenAPI）：**
+
+```bash
+vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+  metrics_url="https://openapi.guance.com" \
+  logs_url="https://openapi.guance.com" \
+  traces_url="https://openapi.guance.com" \
+  alertmanager_url="https://openapi.guance.com" \
+  auth_type="df-api-key" \
+  df_api_key="<your-guance-df-api-key>"
+```
+
+**示例 C（本地 OrbStack / Docker Compose 无鉴权）：**
 
 ```bash
 vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
@@ -59,20 +73,22 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
 ### 3. 可选插件参数与验证
 
 - 可选插件配置项：`vaultUrl`、`vaultNamespace`、`vaultMount`（默认 `kv`）、`defaultScope`（默认 `prod`）、`defaultBinding`（默认 `default`）、`timeoutMs`（默认 `10000`）。
-- 验证：刷新 XWorkmate **Bot 团队** 面板卡片，或调用 `GET /plugins/connector-otel-prom/status` 确认已解析出的端点主机名与可用工具（`obs_promql_query`、`obs_logql_query`、`obs_alertmanager_alerts`）。
+- 验证：刷新 XWorkmate **Bot 团队** 面板卡片，或调用 `GET /plugins/connector-otel-prom/status` 确认已解析出的端点主机名与可用工具（`obs_promql_query`、`obs_logql_query`、`obs_trace_query`、`obs_alertmanager_alerts`）。
 
 ## Features
 
 - **Non-built-in / Optional**: Packaged independently (`builtIn: false`, `cordis.patch.yml`) with zero hard dependencies on other optional plugins. Host services (`connectors`, `credentials`, `tools`, `webServer`) are bound dynamically via `ctx.inject`.
 - **Vault Server KV v2 Integration**: Resolves observability endpoints and credentials from Vault KV v2 logical path `kv/<scope>/svc.plus/services/sre-agent-loop/integrations/observability/<binding>` (API read `/v1/<mount>/data/...`), reusing Host `connectors` (`vault-server`) and `credentials` (`connectors/vault-server`) when available, with HTTPS enforcement (`http://127.0.0.1` / `http://localhost` allowed for local tests/OrbStack) and full secret redaction.
-- **Supported Vault Secret Fields**: `metrics_url`, `logs_url`, `traces_url`, `alertmanager_url`, `auth_type` (`none` | `bearer` | `basic`), `username`, `password`, `bearer_token`.
-- **Open-Source Standards Clients**:
-  - **Prometheus / VictoriaMetrics PromQL**: `queryInstant` (`/api/v1/query`), `queryRange` (`/api/v1/query_range`)
-  - **Loki LogQL**: `queryLogs` (`/loki/api/v1/query_range`) with bounded limits
-  - **Alertmanager v2 & Webhook v4**: `listAlerts` (`/api/v2/alerts`) and `normalizeAlertmanagerWebhook` converting Alertmanager Webhook v4 JSON into portable `AlertEvent[]`
+- **Supported Vault Secret Fields**: `metrics_url`, `logs_url`, `traces_url`, `alertmanager_url`, `auth_type` (`none` | `bearer` | `basic` | `df-api-key` | `api-key`), `username`, `password`, `bearer_token`, `df_api_key` / `api_key`, `auth_header`.
+- **Open-Source Standards & Optional Guance Cloud Clients**:
+  - **Prometheus / VictoriaMetrics / Guance PromQL**: `queryInstant` (`/api/v1/query`), `queryRange` (`/api/v1/query_range`), or Guance OpenAPI `POST /api/v1/df/query_data_v1`
+  - **Loki / VictoriaLogs / Guance Logs**: `queryLogs` (`/loki/api/v1/query_range`, `/select/logsql/query`, or Guance `query_data_v1` DQL)
+  - **Jaeger / VictoriaTraces / Tempo / Guance Traces**: `queryTraces` (`/api/traces` or Guance `query_data_v1` DQL)
+  - **Alertmanager v2 / Webhook v4 / Guance Abnormal Events**: `listAlerts` (`/api/v2/alerts` or Guance `POST /api/v1/events/abnormal/list`) and `normalizeAlertmanagerWebhook` converting Alertmanager Webhook v4 JSON into portable `AlertEvent[]`
 - **Registered DSH Tools**:
   - `obs_promql_query`
   - `obs_logql_query`
+  - `obs_trace_query`
   - `obs_alertmanager_alerts`
 - **Desktop-Verified Status Route**: `GET /plugins/connector-otel-prom/status` guarded by `webServer.verifyDesktop`, returning configured endpoint hosts (never credentials), Vault binding path, and registered tools.
 
