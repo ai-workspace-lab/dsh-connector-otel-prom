@@ -144,7 +144,7 @@ export class OtelPromConnectorService extends Service {
       vaultUrl: config.vaultUrl ?? '',
       vaultNamespace: config.vaultNamespace ?? '',
       vaultMount: config.vaultMount || DEFAULT_VAULT_MOUNT,
-      defaultScope: config.defaultScope || DEFAULT_OBSERVABILITY_SCOPE,
+      defaultScope: config.defaultScope ?? DEFAULT_OBSERVABILITY_SCOPE,
       defaultBinding: config.defaultBinding || DEFAULT_OBSERVABILITY_BINDING,
       timeoutMs: config.timeoutMs ?? 10_000,
     }
@@ -320,7 +320,12 @@ export class OtelPromConnectorService extends Service {
         connectorId: CONNECTOR_ID,
         vaultBindingPath: obsConfig.logicalPath,
         configured: Boolean(
-          obsConfig.metricsUrl || obsConfig.logsUrl || obsConfig.tracesUrl || obsConfig.alertmanagerUrl,
+          obsConfig.metricsUrl ||
+            obsConfig.logsUrl ||
+            obsConfig.tracesUrl ||
+            obsConfig.alertmanagerUrl ||
+            obsConfig.otlpEndpoint ||
+            obsConfig.datawayUrl,
         ),
         authType: obsConfig.authType,
         region: obsConfig.region ?? null,

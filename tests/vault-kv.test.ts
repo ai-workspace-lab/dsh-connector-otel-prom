@@ -11,16 +11,16 @@ import type { ConnectorsServiceLike, CredentialsServiceLike } from '../src/types
 
 describe('vault-kv path resolution and redaction', () => {
   it('builds observability logical path and KV v2 API read path', () => {
+    const defaultLogical = buildObservabilityVaultLogicalPath()
+    expect(defaultLogical).toBe('kv/observability/datakit/hk-commercial')
+    expect(toVaultKv2ApiPath(defaultLogical)).toBe('/v1/kv/data/observability/datakit/hk-commercial')
+
     const logical = buildObservabilityVaultLogicalPath({
       scope: 'prod',
       binding: 'cluster-a',
     })
-    expect(logical).toBe(
-      'kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/cluster-a',
-    )
-    expect(toVaultKv2ApiPath(logical)).toBe(
-      '/v1/kv/data/prod/svc.plus/services/sre-agent-loop/integrations/observability/cluster-a',
-    )
+    expect(logical).toBe('kv/prod/observability/datakit/cluster-a')
+    expect(toVaultKv2ApiPath(logical)).toBe('/v1/kv/data/prod/observability/datakit/cluster-a')
   })
 
   it('rejects path traversal or invalid segments', () => {
@@ -57,7 +57,7 @@ describe('vault-kv path resolution and redaction', () => {
 
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       expect(String(url)).toBe(
-        'https://vault.svc.plus:8200/v1/kv/data/staging/svc.plus/services/sre-agent-loop/integrations/observability/main',
+        'https://vault.svc.plus:8200/v1/kv/data/staging/observability/datakit/main',
       )
       const headers = new Headers(init?.headers)
       expect(headers.get('X-Vault-Token')).toBe(vaultToken)
@@ -264,5 +264,38 @@ describe('vault-kv path resolution and redaction', () => {
     expect(cfg.logsUrl).toBe('https://cn6-openapi.guance.one')
     expect(cfg.tracesUrl).toBe('https://cn6-openapi.guance.one')
     expect(cfg.alertmanagerUrl).toBe('https://cn6-openapi.guance.one')
+  })
+
+  it('parses DataKit/OTLP keys from kv/observability/datakit/hk-commercial, infers cn6 region, and redacts tkn_ tokens', async () => {
+    const fakeToken = 'tkn_fake_datakit_hk_commercial_001'
+    const fetchDataKit = vi.fn<typeof fetch>(async (url) => {
+      expect(String(url)).toBe('https://vault.svc.plus/v1/kv/data/observability/datakit/hk-commercial')
+      return new Response(
+        JSON.stringify({
+          data: {
+            data: {
+              DATAWAY_TOKEN: fakeToken,
+              DATAWAY_URL: `https://cn6-openway.guance.com?token=${fakeToken}`,
+              OTEL_EXPORTER_OTLP_ENDPOINT: 'https://cn6-openway.guance.com/v1/write/tracing',
+              OTEL_EXPORTER_OTLP_HEADERS: `X-Token=${fakeToken},To-Headless=true`,
+              OTEL_TOKEN: fakeToken,
+            },
+          },
+        }),
+        { status: 200 },
+      )
+    })
+
+    const cfg = await fetchObservabilityConfigFromVault({
+      vaultUrl: 'https://vault.svc.plus',
+      vaultToken: 'hvs.token-1234',
+      fetchFn: fetchDataKit,
+    })
+
+    expect(cfg.logicalPath).toBe('kv/observability/datakit/hk-commercial')
+    expect(cfg.region).toBe('cn6')
+    expect(cfg.otlpEndpoint).toBe('https://cn6-openway.guance.com/v1/write/tracing')
+    expect(cfg.datawayUrl).toBe('https://cn6-openway.guance.com')
+    expect(redactSecrets(`url=https://cn6-openway.guance.com?token=${fakeToken} X-Token=${fakeToken}`)).not.toContain(fakeToken)
   })
 })
