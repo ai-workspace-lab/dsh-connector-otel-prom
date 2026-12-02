@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-export type ObservabilityAuthType = 'none' | 'bearer' | 'basic'
+export type ObservabilityAuthType = 'none' | 'bearer' | 'basic' | 'df-api-key' | 'api-key'
 
 export interface ObservabilityAuthConfig {
   readonly authType: ObservabilityAuthType
   readonly username?: string | undefined
   readonly password?: string | undefined
   readonly bearerToken?: string | undefined
+  readonly apiKey?: string | undefined
+  readonly authHeader?: string | undefined
 }
 
 export interface ObservabilityVaultConfig extends ObservabilityAuthConfig {
@@ -248,4 +250,19 @@ export interface AlertEvent {
   readonly receiver?: string | undefined
   readonly groupKey?: string | undefined
   readonly externalURL?: string | undefined
+}
+
+export interface TraceQueryParams {
+  readonly traceId?: string | undefined
+  readonly service?: string | undefined
+  readonly operation?: string | undefined
+  readonly startMs?: number | undefined
+  readonly endMs?: number | undefined
+  readonly limit?: number | undefined
+}
+
+export interface TraceQueryResponse {
+  readonly backend: 'jaeger' | 'tempo' | 'guance'
+  readonly traces: readonly unknown[]
+  readonly raw?: unknown
 }
