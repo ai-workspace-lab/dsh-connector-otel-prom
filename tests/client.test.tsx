@@ -14,7 +14,7 @@ describe('dsh-connector-otel-prom client status card', () => {
           plugin: '@ai-workspace-lab/dsh-connector-otel-prom',
           connectorId: 'otel-prometheus',
           vaultBindingPath:
-            'kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default',
+            'kv/observability/datakit/hk-commercial',
           configured: true,
           authType: 'bearer',
           endpoints: {
@@ -33,7 +33,7 @@ describe('dsh-connector-otel-prom client status card', () => {
     expect(html).toContain('data-status="configured"')
     expect(html).toContain('已配置')
     expect(html).toContain(
-      'kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default',
+      'kv/observability/datakit/hk-commercial',
     )
     expect(html).toContain('prom.internal.svc.plus:9090')
     expect(html).toContain('loki.internal.svc.plus:3100')
@@ -52,7 +52,7 @@ describe('dsh-connector-otel-prom client status card', () => {
           plugin: '@ai-workspace-lab/dsh-connector-otel-prom',
           connectorId: 'otel-prometheus',
           vaultBindingPath:
-            'kv/uat/svc.plus/services/sre-agent-loop/integrations/observability/default',
+            'kv/uat/observability/datakit/bj-free',
           configured: false,
           authType: null,
           endpoints: {
@@ -70,7 +70,7 @@ describe('dsh-connector-otel-prom client status card', () => {
     expect(html).toContain('data-status="unconfigured"')
     expect(html).toContain('未配置')
     expect(html).toContain(
-      'kv/uat/svc.plus/services/sre-agent-loop/integrations/observability/default',
+      'kv/uat/observability/datakit/bj-free',
     )
     expect(html).toContain('Vault credential not found')
     expect(OTEL_PROM_STATUS_CARD_CSS).toContain('body[data-ds-dark-theme] .otel-prom-card')

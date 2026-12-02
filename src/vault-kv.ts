@@ -9,11 +9,11 @@ import type {
 
 export const DEFAULT_VAULT_BASE_URL = 'https://127.0.0.1:8200'
 export const DEFAULT_VAULT_MOUNT = 'kv'
-export const DEFAULT_OBSERVABILITY_SCOPE = 'prod'
-export const DEFAULT_OBSERVABILITY_BINDING = 'default'
+export const DEFAULT_OBSERVABILITY_SCOPE = ''
+export const DEFAULT_OBSERVABILITY_BINDING = 'hk-commercial'
 export const VAULT_SERVER_CONNECTOR_ID = 'vault-server'
 export const VAULT_SERVER_CREDENTIAL_KEY = 'connectors/vault-server'
-export const OBSERVABILITY_VAULT_SUBPATH = 'svc.plus/services/sre-agent-loop/integrations/observability'
+export const OBSERVABILITY_VAULT_SUBPATH = 'observability/datakit'
 
 /**
  * Official Guance Cloud (观测云) OpenAPI region endpoint table.
@@ -64,9 +64,10 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /Bearer\s+[A-Za-z0-9._~+/=-]{4,}/gi,
   /Basic\s+[A-Za-z0-9+/=]{4,}/gi,
   /(X-Vault-Token\s*[:=]\s*)\S+/gi,
-  /((?:DF-API-KEY|X-API-Key)\s*[:=]\s*)\S+/gi,
+  /((?:DF-API-KEY|X-API-Key|X-Token)\s*[:=]\s*)[^\s,;]+/gi,
   /(Authorization\s*[:=]\s*)\S+(?:\s+\S+)?/gi,
   /\b(?:hvs|hvb|s)\.[A-Za-z0-9._-]{6,}/g,
+  /\btkn_[A-Za-z0-9]{8,}\b/g,
   /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
   /([?&](?:access_token|bearer_token|token|password|client_secret|secret|api_key|df_api_key|key)=)[^&\s]+/gi,
 ]
@@ -157,13 +158,22 @@ export function extractSafeHost(rawUrl: string | undefined): string | null {
 }
 
 export function toEndpointHosts(
-  config: Pick<ObservabilityVaultConfig, 'metricsUrl' | 'logsUrl' | 'tracesUrl' | 'alertmanagerUrl'> | undefined,
+  config:
+    | Pick<
+        ObservabilityVaultConfig,
+        'metricsUrl' | 'logsUrl' | 'tracesUrl' | 'alertmanagerUrl' | 'otlpEndpoint' | 'datawayUrl'
+      >
+    | undefined,
 ): ObservabilityEndpointHosts {
+  const otlpHost = extractSafeHost(config?.otlpEndpoint)
+  const datawayHost = extractSafeHost(config?.datawayUrl)
   return {
     metricsHost: extractSafeHost(config?.metricsUrl),
     logsHost: extractSafeHost(config?.logsUrl),
     tracesHost: extractSafeHost(config?.tracesUrl),
     alertmanagerHost: extractSafeHost(config?.alertmanagerUrl),
+    ...(otlpHost ? { otlpHost } : {}),
+    ...(datawayHost ? { datawayHost } : {}),
   }
 }
 
@@ -181,9 +191,12 @@ export function buildObservabilityVaultLogicalPath(options: {
   readonly binding?: string | undefined
 } = {}): string {
   const mount = validateSegment(options.mount?.trim() || DEFAULT_VAULT_MOUNT, 'mount')
-  const scope = validateSegment(options.scope?.trim() || DEFAULT_OBSERVABILITY_SCOPE, 'scope')
+  const rawScope = options.scope !== undefined ? options.scope.trim() : DEFAULT_OBSERVABILITY_SCOPE
+  const scope = rawScope ? validateSegment(rawScope, 'scope') : ''
   const binding = validateSegment(options.binding?.trim() || DEFAULT_OBSERVABILITY_BINDING, 'binding')
-  return `${mount}/${scope}/${OBSERVABILITY_VAULT_SUBPATH}/${binding}`
+  return scope
+    ? `${mount}/${scope}/${OBSERVABILITY_VAULT_SUBPATH}/${binding}`
+    : `${mount}/${OBSERVABILITY_VAULT_SUBPATH}/${binding}`
 }
 
 export function toVaultKv2ApiPath(logicalPath: string): string {
@@ -315,6 +328,45 @@ function parseAuthType(raw: string | undefined): ObservabilityAuthType {
   )
 }
 
+function inferRegionFromGuanceUrl(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase()
+    const prefixed = /^([a-z0-9]+)-open(?:way|api)\.(?:guance|dataflux)\.(?:com|one|cn)$/.exec(host)
+    if (prefixed?.[1]) {
+      return prefixed[1] === 'aws' ? 'cn2' : prefixed[1]
+    }
+    if (host === 'openway.guance.com' || host === 'openapi.guance.com') {
+      return 'cn1'
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function stripUrlQuery(validatedUrl: string): string {
+  const parsed = new URL(validatedUrl)
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.toString().replace(/\/+$/, '')
+}
+
+function extractHeaderSecretValues(rawHeaders: string | undefined): string[] {
+  if (!rawHeaders) return []
+  const secrets: string[] = []
+  for (const segment of rawHeaders.split(',')) {
+    const eqIdx = segment.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = segment.slice(0, eqIdx).trim().toLowerCase()
+    const val = segment.slice(eqIdx + 1).trim()
+    if (val && (key.includes('token') || key.includes('key') || key.includes('auth') || key.includes('secret'))) {
+      secrets.push(val)
+    }
+  }
+  return secrets
+}
+
 export function parseVaultKv2ObservabilityData(
   payload: unknown,
   paths: {
@@ -336,11 +388,20 @@ export function parseVaultKv2ObservabilityData(
   }
 
   const record = secretData as Record<string, unknown>
-  const region = readOptionalString(record, 'region')
+  const explicitRegion = readOptionalString(record, 'region')
   const rawMetricsUrl = readOptionalString(record, 'metrics_url')
   const rawLogsUrl = readOptionalString(record, 'logs_url')
   const rawTracesUrl = readOptionalString(record, 'traces_url')
   const rawAlertmanagerUrl = readOptionalString(record, 'alertmanager_url')
+  const rawDatawayUrl = readOptionalString(record, 'DATAWAY_URL') ?? readOptionalString(record, 'dataway_url')
+  const rawOtlpEndpoint =
+    readOptionalString(record, 'OTEL_EXPORTER_OTLP_ENDPOINT') ??
+    readOptionalString(record, 'otel_exporter_otlp_endpoint')
+  const rawOtlpHeaders =
+    readOptionalString(record, 'OTEL_EXPORTER_OTLP_HEADERS') ??
+    readOptionalString(record, 'otel_exporter_otlp_headers')
+  const datawayToken = readOptionalString(record, 'DATAWAY_TOKEN') ?? readOptionalString(record, 'dataway_token')
+  const otelToken = readOptionalString(record, 'OTEL_TOKEN') ?? readOptionalString(record, 'otel_token')
 
   const authType = parseAuthType(readOptionalString(record, 'auth_type'))
   const username = readOptionalString(record, 'username')
@@ -353,10 +414,17 @@ export function parseVaultKv2ObservabilityData(
     throw new VaultKvError('Vault field "auth_header" must be a valid HTTP header name', 422, 'invalid_auth_header')
   }
 
-  const secretsToRedact = [bearerToken, password, apiKey]
+  const secretsToRedact = [
+    bearerToken,
+    password,
+    apiKey,
+    datawayToken,
+    otelToken,
+    ...extractHeaderSecretValues(rawOtlpHeaders),
+  ]
 
   const resolveRegionalEndpoint = (raw: string | undefined, label: string): string | undefined => {
-    const regionalUrl = resolveGuanceRegionEndpoint(region)
+    const regionalUrl = resolveGuanceRegionEndpoint(explicitRegion)
     if (!raw) {
       return regionalUrl && authType === 'df-api-key' ? regionalUrl : undefined
     }
@@ -375,17 +443,29 @@ export function parseVaultKv2ObservabilityData(
   let logsUrl: string | undefined
   let tracesUrl: string | undefined
   let alertmanagerUrl: string | undefined
+  let datawayUrl: string | undefined
+  let otlpEndpoint: string | undefined
   try {
     metricsUrl = resolveRegionalEndpoint(rawMetricsUrl, 'metrics_url')
     logsUrl = resolveRegionalEndpoint(rawLogsUrl, 'logs_url')
     tracesUrl = resolveRegionalEndpoint(rawTracesUrl, 'traces_url')
     alertmanagerUrl = resolveRegionalEndpoint(rawAlertmanagerUrl, 'alertmanager_url')
+    datawayUrl = rawDatawayUrl ? stripUrlQuery(validateEndpointUrl(rawDatawayUrl, 'DATAWAY_URL')) : undefined
+    otlpEndpoint = rawOtlpEndpoint
+      ? stripUrlQuery(validateEndpointUrl(rawOtlpEndpoint, 'OTEL_EXPORTER_OTLP_ENDPOINT'))
+      : undefined
   } catch (err) {
     if (err instanceof VaultKvError) {
       throw new VaultKvError(redactSecrets(err.message, secretsToRedact), err.statusCode, err.code)
     }
     throw err
   }
+
+  const region =
+    explicitRegion ??
+    inferRegionFromGuanceUrl(datawayUrl) ??
+    inferRegionFromGuanceUrl(otlpEndpoint) ??
+    inferRegionFromGuanceUrl(metricsUrl)
 
   if (authType === 'bearer' && !bearerToken) {
     throw new VaultKvError(
@@ -424,6 +504,8 @@ export function parseVaultKv2ObservabilityData(
     logsUrl,
     tracesUrl,
     alertmanagerUrl,
+    otlpEndpoint,
+    datawayUrl,
     authType,
     username,
     password,

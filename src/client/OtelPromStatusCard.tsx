@@ -16,6 +16,11 @@ const DEFAULT_ENDPOINTS = [
   { key: 'alertmanagerHost', label: 'Alertmanager' },
 ] as const
 
+const EXTRA_ENDPOINTS = [
+  { key: 'otlpHost', label: 'OTLP' },
+  { key: 'datawayHost', label: 'DataWay' },
+] as const
+
 export function OtelPromStatusCard({
   initialStatus = null,
   fetchFn,
@@ -107,6 +112,18 @@ export function OtelPromStatusCard({
                 title={host ?? undefined}
               >
                 {host ?? '未配置'}
+              </span>
+            </div>
+          )
+        })}
+        {EXTRA_ENDPOINTS.map(({ key, label }) => {
+          const host = status?.endpoints?.[key] ?? null
+          if (!host) return null
+          return (
+            <div key={key} className="otel-prom-card__endpoint" data-endpoint={key}>
+              <span className="otel-prom-card__label">{label}</span>
+              <span className="otel-prom-card__endpoint-host" data-empty="false" title={host}>
+                {host}
               </span>
             </div>
           )

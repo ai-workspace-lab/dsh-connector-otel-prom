@@ -14,20 +14,22 @@ Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertm
 - `namespace`：可选（仅 Vault Enterprise / HCP Cloud 需要）
 - 凭据：填入 Vault Token，或通过 `envRef` 引用环境变量（默认 `VAULT_TOKEN`）
 
-### 2. 写入 Vault KV v2 密钥（解决 `METRICS / LOGS / TRACES / ALERTMANAGER: 未配置`）
+### 2. 写入 Vault KV v2 密钥（统一路径 `kv/observability/datakit/hk-commercial`）
 
-默认读取逻辑路径：`kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default`  
-对应 KV v2 API：`<baseUrl>/v1/kv/data/prod/svc.plus/services/sre-agent-loop/integrations/observability/default`
+默认读取逻辑路径：`kv/observability/datakit/hk-commercial`  
+CLI 读取 / 写入命令：`vault kv get -mount="kv" "observability/datakit/hk-commercial"`  
+对应 KV v2 API：`<baseUrl>/v1/kv/data/observability/datakit/hk-commercial`
 
-按自己实际部署的后端选填即可（未用到的端点可省略）：
+按自己实际部署的后端选填即可（也兼容同一条秘钥中已存在的 `DATAWAY_URL`、`DATAWAY_TOKEN`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_TOKEN` 字段）：
 
 | 字段 | 必填条件 | 说明 |
 | --- | --- | --- |
-| `region` | 可选 | 观测云站点区域（如 `cn-hongkong` / `hk` / `cn6` 自动映射 `https://cn6-openapi.guance.one`、`cn-hangzhou` / `cn1`、`cn-northwest-1` / `aws`、`cn4`、`cn5`、`us1`、`eu1`、`ap1`）；填了 `region` 时，`auth_type="df-api-key"` 可省略 `*_url` 或自动解析默认 `openapi.guance.com` |
+| `region` | 可选 | 观测云站点区域（如 `cn-hongkong` / `hk` / `cn6` 自动映射 `https://cn6-openapi.guance.one`；或从 `DATAWAY_URL` 如 `cn6-openway.guance.com` 自动推断 `cn6`） |
 | `metrics_url` | 按需 | Prometheus / VictoriaMetrics / 观测云 OpenAPI（如香港站 `https://cn6-openapi.guance.one`）地址（供 `obs_promql_query`） |
 | `logs_url` | 按需 | Loki / VictoriaLogs（`/select/logsql/query`）/ 观测云 OpenAPI 地址（供 `obs_logql_query`） |
 | `traces_url` | 按需 | Tempo / Jaeger / VictoriaTraces（`/select/jaeger`）/ 观测云 OpenAPI 地址（供 `obs_trace_query`） |
 | `alertmanager_url` | 按需 | Alertmanager / 观测云 OpenAPI 地址（供 `obs_alertmanager_alerts`） |
+| `DATAWAY_URL` / `OTEL_EXPORTER_OTLP_ENDPOINT` | 可选 | 观测云 DataWay / OTLP 上报地址（脱敏去除 `?token=`，仅在状态卡片展示脱敏主机名与自动推断 `region`） |
 | `auth_type` | 可选（默认 `none`） | 支持 `none` \| `bearer` \| `basic` \| `df-api-key`（别名 `guance`） \| `api-key` |
 | `bearer_token` | `auth_type="bearer"` 时必填 | Bearer Token |
 | `username` / `password` | `auth_type="basic"` 时必填 | HTTP Basic 凭据 |
@@ -40,7 +42,7 @@ Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertm
 **示例 A（开源栈 Bearer 鉴权）：**
 
 ```bash
-vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+vault kv put -mount="kv" "observability/datakit/hk-commercial" \
   metrics_url="https://vm.example.com" \
   logs_url="https://loki.example.com" \
   traces_url="https://tempo.example.com" \
@@ -49,10 +51,10 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
   bearer_token="<your-bearer-token>"
 ```
 
-**示例 B（接入观测云香港节点 Guance `cn6-openapi.guance.one`）：**
+**示例 B（观测云香港站 `observability/datakit/hk-commercial` 追加 OpenAPI 查询字段）：**
 
 ```bash
-vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+vault kv patch -mount="kv" "observability/datakit/hk-commercial" \
   region="cn-hongkong" \
   metrics_url="https://cn6-openapi.guance.one" \
   logs_url="https://cn6-openapi.guance.one" \
@@ -65,7 +67,7 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
 **示例 C（本地 OrbStack / Docker Compose 无鉴权）：**
 
 ```bash
-vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+vault kv put -mount="kv" "observability/datakit/hk-commercial" \
   metrics_url="http://127.0.0.1:8428" \
   logs_url="http://127.0.0.1:3100" \
   alertmanager_url="http://127.0.0.1:9093" \
@@ -74,14 +76,14 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
 
 ### 3. 可选插件参数与验证
 
-- 可选插件配置项：`vaultUrl`、`vaultNamespace`、`vaultMount`（默认 `kv`）、`defaultScope`（默认 `prod`）、`defaultBinding`（默认 `default`）、`timeoutMs`（默认 `10000`）。
+- 可选插件配置项：`vaultUrl`、`vaultNamespace`、`vaultMount`（默认 `kv`）、`defaultScope`（默认空，可按需设隔离前缀）、`defaultBinding`（默认 `hk-commercial`，如切换为 `bj-free`）、`timeoutMs`（默认 `10000`）。
 - 验证：刷新 XWorkmate **Bot 团队** 面板卡片，或调用 `GET /plugins/connector-otel-prom/status` 确认已解析出的端点主机名与可用工具（`obs_promql_query`、`obs_logql_query`、`obs_trace_query`、`obs_alertmanager_alerts`）。
 
 ## Features
 
 - **Non-built-in / Optional**: Packaged independently (`builtIn: false`, `cordis.patch.yml`) with zero hard dependencies on other optional plugins. Host services (`connectors`, `credentials`, `tools`, `webServer`) are bound dynamically via `ctx.inject`.
-- **Vault Server KV v2 Integration**: Resolves observability endpoints and credentials from Vault KV v2 logical path `kv/<scope>/svc.plus/services/sre-agent-loop/integrations/observability/<binding>` (API read `/v1/<mount>/data/...`), reusing Host `connectors` (`vault-server`) and `credentials` (`connectors/vault-server`) when available, with HTTPS enforcement (`http://127.0.0.1` / `http://localhost` allowed for local tests/OrbStack) and full secret redaction.
-- **Supported Vault Secret Fields**: `metrics_url`, `logs_url`, `traces_url`, `alertmanager_url`, `auth_type` (`none` | `bearer` | `basic` | `df-api-key` | `api-key`), `username`, `password`, `bearer_token`, `df_api_key` / `api_key`, `auth_header`.
+- **Vault Server KV v2 Integration**: Resolves observability endpoints and credentials from Vault KV v2 logical path `kv/observability/datakit/<binding>` (default `hk-commercial`, API read `/v1/kv/data/observability/datakit/hk-commercial`), reusing Host `connectors` (`vault-server`) and `credentials` (`connectors/vault-server`) when available, with HTTPS enforcement (`http://127.0.0.1` / `http://localhost` allowed for local tests/OrbStack) and full secret redaction.
+- **Supported Vault Secret Fields**: `region`, `metrics_url`, `logs_url`, `traces_url`, `alertmanager_url`, `auth_type` (`none` | `bearer` | `basic` | `df-api-key` | `api-key`), `username`, `password`, `bearer_token`, `df_api_key` / `api_key`, `auth_header`, as well as existing DataKit/OTLP keys (`DATAWAY_URL`, `DATAWAY_TOKEN`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TOKEN`).
 - **Open-Source Standards & Optional Guance Cloud Clients**:
   - **Prometheus / VictoriaMetrics / Guance PromQL**: `queryInstant` (`/api/v1/query`), `queryRange` (`/api/v1/query_range`), or Guance OpenAPI `POST /api/v1/df/query_data_v1`
   - **Loki / VictoriaLogs / Guance Logs**: `queryLogs` (`/loki/api/v1/query_range`, `/select/logsql/query`, or Guance `query_data_v1` DQL)

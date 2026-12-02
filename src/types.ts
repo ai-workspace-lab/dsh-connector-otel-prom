@@ -20,6 +20,8 @@ export interface ObservabilityVaultConfig extends ObservabilityAuthConfig {
   readonly logsUrl?: string | undefined
   readonly tracesUrl?: string | undefined
   readonly alertmanagerUrl?: string | undefined
+  readonly otlpEndpoint?: string | undefined
+  readonly datawayUrl?: string | undefined
   readonly version?: number | undefined
 }
 
@@ -28,6 +30,8 @@ export interface ObservabilityEndpointHosts {
   readonly logsHost: string | null
   readonly tracesHost: string | null
   readonly alertmanagerHost: string | null
+  readonly otlpHost?: string | null | undefined
+  readonly datawayHost?: string | null | undefined
 }
 
 export interface OtelPromConnectorStatus {

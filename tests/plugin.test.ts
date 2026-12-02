@@ -246,7 +246,7 @@ describe('dsh-connector-otel-prom Cordis plugin', () => {
     expect(statusBody.plugin).toBe(pluginName)
     expect(statusBody.connectorId).toBe(CONNECTOR_ID)
     expect(statusBody.vaultBindingPath).toBe(
-      'kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default',
+      'kv/observability/datakit/hk-commercial',
     )
     expect(statusBody.configured).toBe(true)
     expect(statusBody.authType).toBe('bearer')
@@ -365,7 +365,7 @@ describe('dsh-connector-otel-prom Cordis plugin', () => {
     const body = statusMock.getBody()
     expect(body.configured).toBe(false)
     expect(body.vaultBindingPath).toBe(
-      'kv/uat/svc.plus/services/sre-agent-loop/integrations/observability/edge',
+      'kv/uat/observability/datakit/edge',
     )
     expect(body.endpoints).toEqual({
       metricsHost: null,
