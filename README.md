@@ -2,6 +2,65 @@
 
 Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertmanager connector plugin for **DeepSeek Harness (`dsh`)** and **XWorkmate**.
 
+## TL;DR 快速配置
+
+当 **Bot 团队** 卡片显示 `Vault token is not configured in Host credentials (connectors/vault-server)` 与 `METRICS / LOGS / TRACES / ALERTMANAGER: 未配置` 时，按下面 2 步完成配置：
+
+### 1. 配置 XWorkmate Vault Server 连接器（解决 `Vault token is not configured ...`）
+
+打开 XWorkmate **设置 → 连接器 → Vault Server**（`id: vault-server` / 凭据键 `connectors/vault-server`）：
+
+- `baseUrl`：Vault 服务地址（远端强制 HTTPS；本地调试可用 `http://127.0.0.1:8200` 或 `http://localhost:8200`）
+- `namespace`：可选（仅 Vault Enterprise / HCP Cloud 需要）
+- 凭据：填入 Vault Token，或通过 `envRef` 引用环境变量（默认 `VAULT_TOKEN`）
+
+### 2. 写入 Vault KV v2 密钥（解决 `METRICS / LOGS / TRACES / ALERTMANAGER: 未配置`）
+
+默认读取逻辑路径：`kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default`  
+对应 KV v2 API：`<baseUrl>/v1/kv/data/prod/svc.plus/services/sre-agent-loop/integrations/observability/default`
+
+按自己实际部署的后端选填即可（未用到的端点可省略）：
+
+| 字段 | 必填条件 | 说明 |
+| --- | --- | --- |
+| `metrics_url` | 按需 | Prometheus / VictoriaMetrics 地址（供 `obs_promql_query`） |
+| `logs_url` | 按需 | Loki 地址（供 `obs_logql_query`） |
+| `traces_url` | 按需 | Tempo / Jaeger / OTLP Query 地址 |
+| `alertmanager_url` | 按需 | Alertmanager 地址（供 `obs_alertmanager_alerts`） |
+| `auth_type` | 可选（默认 `none`） | 支持 `none` \| `bearer` \| `basic` |
+| `bearer_token` | `auth_type="bearer"` 时必填 | Bearer Token |
+| `username` / `password` | `auth_type="basic"` 时必填 | HTTP Basic 凭据 |
+
+> [!NOTE]
+> 所有端点远端强制 `https://`，仅 `127.0.0.1` / `localhost` 允许 `http://`；禁止在 URL 中直接内嵌 `username:password@`。
+
+**示例 A（Bearer 鉴权）：**
+
+```bash
+vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+  metrics_url="https://vm.example.com" \
+  logs_url="https://loki.example.com" \
+  traces_url="https://tempo.example.com" \
+  alertmanager_url="https://alertmanager.example.com" \
+  auth_type="bearer" \
+  bearer_token="<your-bearer-token>"
+```
+
+**示例 B（本地 OrbStack / Docker Compose 无鉴权）：**
+
+```bash
+vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
+  metrics_url="http://127.0.0.1:8428" \
+  logs_url="http://127.0.0.1:3100" \
+  alertmanager_url="http://127.0.0.1:9093" \
+  auth_type="none"
+```
+
+### 3. 可选插件参数与验证
+
+- 可选插件配置项：`vaultUrl`、`vaultNamespace`、`vaultMount`（默认 `kv`）、`defaultScope`（默认 `prod`）、`defaultBinding`（默认 `default`）、`timeoutMs`（默认 `10000`）。
+- 验证：刷新 XWorkmate **Bot 团队** 面板卡片，或调用 `GET /plugins/connector-otel-prom/status` 确认已解析出的端点主机名与可用工具（`obs_promql_query`、`obs_logql_query`、`obs_alertmanager_alerts`）。
+
 ## Features
 
 - **Non-built-in / Optional**: Packaged independently (`builtIn: false`, `cordis.patch.yml`) with zero hard dependencies on other optional plugins. Host services (`connectors`, `credentials`, `tools`, `webServer`) are bound dynamically via `ctx.inject`.
