@@ -236,4 +236,33 @@ describe('vault-kv path resolution and redaction', () => {
     expect(scrubbed).not.toContain(dfKey)
     expect(scrubbed).toContain('[REDACTED]')
   })
+
+  it('resolves Guance region="cn-hongkong" / "hk" / "cn6" to https://cn6-openapi.guance.one', async () => {
+    const fetchHk = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            data: {
+              region: 'cn-hongkong',
+              auth_type: 'df-api-key',
+              df_api_key: 'dfk_hk_secret_001',
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    )
+
+    const cfg = await fetchObservabilityConfigFromVault({
+      vaultUrl: 'https://vault.svc.plus',
+      vaultToken: 'hvs.token-1234',
+      fetchFn: fetchHk,
+    })
+
+    expect(cfg.region).toBe('cn-hongkong')
+    expect(cfg.metricsUrl).toBe('https://cn6-openapi.guance.one')
+    expect(cfg.logsUrl).toBe('https://cn6-openapi.guance.one')
+    expect(cfg.tracesUrl).toBe('https://cn6-openapi.guance.one')
+    expect(cfg.alertmanagerUrl).toBe('https://cn6-openapi.guance.one')
+  })
 })

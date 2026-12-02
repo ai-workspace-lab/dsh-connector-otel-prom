@@ -409,4 +409,28 @@ describe('observability standards clients', () => {
     expect(logsRes.status).toBe('success')
     expect(logsRes.data?.result).toHaveLength(1)
   })
+
+  it('detects Guance .guance.one Hong Kong endpoints (cn6-openapi.guance.one) even with api-key auth', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe('https://cn6-openapi.guance.one/api/v1/df/query_data_v1')
+      expect(init?.method).toBe('POST')
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          content: {
+            data: [{ series: [{ name: 'up', columns: ['time', 'up'], values: [[1700000000000, 1]] }] }],
+          },
+        }),
+        { status: 200 },
+      )
+    })
+
+    const prom = new PrometheusClient({
+      baseUrl: 'https://cn6-openapi.guance.one',
+      auth: { authType: 'api-key', apiKey: 'hk-key-secret' },
+      fetchFn: fetchMock,
+    })
+    const res = await prom.queryInstant('up')
+    expect(res.status).toBe('success')
+  })
 })

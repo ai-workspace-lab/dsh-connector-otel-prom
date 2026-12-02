@@ -15,6 +15,44 @@ export const VAULT_SERVER_CONNECTOR_ID = 'vault-server'
 export const VAULT_SERVER_CREDENTIAL_KEY = 'connectors/vault-server'
 export const OBSERVABILITY_VAULT_SUBPATH = 'svc.plus/services/sre-agent-loop/integrations/observability'
 
+/**
+ * Official Guance Cloud (观测云) OpenAPI region endpoint table.
+ */
+export const GUANCE_REGION_ENDPOINTS: Readonly<Record<string, string>> = {
+  cn1: 'https://openapi.guance.com',
+  hangzhou: 'https://openapi.guance.com',
+  'cn-hangzhou': 'https://openapi.guance.com',
+  cn2: 'https://aws-openapi.guance.com',
+  ningxia: 'https://aws-openapi.guance.com',
+  aws: 'https://aws-openapi.guance.com',
+  'cn-northwest-1': 'https://aws-openapi.guance.com',
+  cn4: 'https://cn4-openapi.guance.com',
+  guangzhou: 'https://cn4-openapi.guance.com',
+  'cn-guangzhou': 'https://cn4-openapi.guance.com',
+  cn5: 'https://cn5-openapi.guance.com',
+  cn6: 'https://cn6-openapi.guance.one',
+  hk: 'https://cn6-openapi.guance.one',
+  hongkong: 'https://cn6-openapi.guance.one',
+  'hong-kong': 'https://cn6-openapi.guance.one',
+  'cn-hk': 'https://cn6-openapi.guance.one',
+  'cn-hongkong': 'https://cn6-openapi.guance.one',
+  us1: 'https://us1-openapi.guance.com',
+  oregon: 'https://us1-openapi.guance.com',
+  'us-west-1': 'https://us1-openapi.guance.com',
+  eu1: 'https://eu1-openapi.guance.one',
+  frankfurt: 'https://eu1-openapi.guance.one',
+  'eu-central-1': 'https://eu1-openapi.guance.one',
+  ap1: 'https://ap1-openapi.guance.one',
+  singapore: 'https://ap1-openapi.guance.one',
+  'ap-southeast-1': 'https://ap1-openapi.guance.one',
+}
+
+export function resolveGuanceRegionEndpoint(region: string | undefined): string | undefined {
+  if (!region) return undefined
+  const key = region.trim().toLowerCase().replace(/_/g, '-')
+  return key ? GUANCE_REGION_ENDPOINTS[key] : undefined
+}
+
 const SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/
 const ENV_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
@@ -298,6 +336,7 @@ export function parseVaultKv2ObservabilityData(
   }
 
   const record = secretData as Record<string, unknown>
+  const region = readOptionalString(record, 'region')
   const rawMetricsUrl = readOptionalString(record, 'metrics_url')
   const rawLogsUrl = readOptionalString(record, 'logs_url')
   const rawTracesUrl = readOptionalString(record, 'traces_url')
@@ -316,17 +355,31 @@ export function parseVaultKv2ObservabilityData(
 
   const secretsToRedact = [bearerToken, password, apiKey]
 
+  const resolveRegionalEndpoint = (raw: string | undefined, label: string): string | undefined => {
+    const regionalUrl = resolveGuanceRegionEndpoint(region)
+    if (!raw) {
+      return regionalUrl && authType === 'df-api-key' ? regionalUrl : undefined
+    }
+    const validated = validateEndpointUrl(raw, label)
+    if (regionalUrl) {
+      const parsed = new URL(validated)
+      if (parsed.hostname.toLowerCase() === 'openapi.guance.com') {
+        const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')
+        return `${regionalUrl}${cleanPath}`
+      }
+    }
+    return validated
+  }
+
   let metricsUrl: string | undefined
   let logsUrl: string | undefined
   let tracesUrl: string | undefined
   let alertmanagerUrl: string | undefined
   try {
-    metricsUrl = rawMetricsUrl ? validateEndpointUrl(rawMetricsUrl, 'metrics_url') : undefined
-    logsUrl = rawLogsUrl ? validateEndpointUrl(rawLogsUrl, 'logs_url') : undefined
-    tracesUrl = rawTracesUrl ? validateEndpointUrl(rawTracesUrl, 'traces_url') : undefined
-    alertmanagerUrl = rawAlertmanagerUrl
-      ? validateEndpointUrl(rawAlertmanagerUrl, 'alertmanager_url')
-      : undefined
+    metricsUrl = resolveRegionalEndpoint(rawMetricsUrl, 'metrics_url')
+    logsUrl = resolveRegionalEndpoint(rawLogsUrl, 'logs_url')
+    tracesUrl = resolveRegionalEndpoint(rawTracesUrl, 'traces_url')
+    alertmanagerUrl = resolveRegionalEndpoint(rawAlertmanagerUrl, 'alertmanager_url')
   } catch (err) {
     if (err instanceof VaultKvError) {
       throw new VaultKvError(redactSecrets(err.message, secretsToRedact), err.statusCode, err.code)
@@ -366,6 +419,7 @@ export function parseVaultKv2ObservabilityData(
     logicalPath: paths.logicalPath,
     apiPath: paths.apiPath,
     vaultHost: paths.vaultHost,
+    region,
     metricsUrl,
     logsUrl,
     tracesUrl,
