@@ -23,7 +23,8 @@ Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertm
 
 | 字段 | 必填条件 | 说明 |
 | --- | --- | --- |
-| `metrics_url` | 按需 | Prometheus / VictoriaMetrics / 观测云 OpenAPI（如 `https://openapi.guance.com`）地址（供 `obs_promql_query`） |
+| `region` | 可选 | 观测云站点区域（如 `cn-hongkong` / `hk` / `cn6` 自动映射 `https://cn6-openapi.guance.one`、`cn-hangzhou` / `cn1`、`cn-northwest-1` / `aws`、`cn4`、`cn5`、`us1`、`eu1`、`ap1`）；填了 `region` 时，`auth_type="df-api-key"` 可省略 `*_url` 或自动解析默认 `openapi.guance.com` |
+| `metrics_url` | 按需 | Prometheus / VictoriaMetrics / 观测云 OpenAPI（如香港站 `https://cn6-openapi.guance.one`）地址（供 `obs_promql_query`） |
 | `logs_url` | 按需 | Loki / VictoriaLogs（`/select/logsql/query`）/ 观测云 OpenAPI 地址（供 `obs_logql_query`） |
 | `traces_url` | 按需 | Tempo / Jaeger / VictoriaTraces（`/select/jaeger`）/ 观测云 OpenAPI 地址（供 `obs_trace_query`） |
 | `alertmanager_url` | 按需 | Alertmanager / 观测云 OpenAPI 地址（供 `obs_alertmanager_alerts`） |
@@ -48,14 +49,15 @@ vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability
   bearer_token="<your-bearer-token>"
 ```
 
-**示例 B（接入观测云 Guance OpenAPI）：**
+**示例 B（接入观测云香港节点 Guance `cn6-openapi.guance.one`）：**
 
 ```bash
 vault kv put kv/prod/svc.plus/services/sre-agent-loop/integrations/observability/default \
-  metrics_url="https://openapi.guance.com" \
-  logs_url="https://openapi.guance.com" \
-  traces_url="https://openapi.guance.com" \
-  alertmanager_url="https://openapi.guance.com" \
+  region="cn-hongkong" \
+  metrics_url="https://cn6-openapi.guance.one" \
+  logs_url="https://cn6-openapi.guance.one" \
+  traces_url="https://cn6-openapi.guance.one" \
+  alertmanager_url="https://cn6-openapi.guance.one" \
   auth_type="df-api-key" \
   df_api_key="<your-guance-df-api-key>"
 ```

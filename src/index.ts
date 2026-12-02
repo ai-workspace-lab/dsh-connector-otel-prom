@@ -323,6 +323,7 @@ export class OtelPromConnectorService extends Service {
           obsConfig.metricsUrl || obsConfig.logsUrl || obsConfig.tracesUrl || obsConfig.alertmanagerUrl,
         ),
         authType: obsConfig.authType,
+        region: obsConfig.region ?? null,
         endpoints: toEndpointHosts(obsConfig),
         tools,
       }

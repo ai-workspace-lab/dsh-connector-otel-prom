@@ -15,6 +15,7 @@ export interface ObservabilityVaultConfig extends ObservabilityAuthConfig {
   readonly logicalPath: string
   readonly apiPath: string
   readonly vaultHost: string
+  readonly region?: string | undefined
   readonly metricsUrl?: string | undefined
   readonly logsUrl?: string | undefined
   readonly tracesUrl?: string | undefined
@@ -35,6 +36,7 @@ export interface OtelPromConnectorStatus {
   readonly vaultBindingPath: string
   readonly configured: boolean
   readonly authType: ObservabilityAuthType | null
+  readonly region?: string | null | undefined
   readonly endpoints: ObservabilityEndpointHosts
   readonly tools: readonly string[]
   readonly warning?: string | undefined

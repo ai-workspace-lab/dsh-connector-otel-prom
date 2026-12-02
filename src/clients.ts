@@ -96,6 +96,8 @@ function isGuanceEndpoint(baseUrl: string, auth?: ObservabilityAuthConfig): bool
     if (
       host === 'guance.com' ||
       host.endsWith('.guance.com') ||
+      host === 'guance.one' ||
+      host.endsWith('.guance.one') ||
       host === 'guance.io' ||
       host.endsWith('.guance.io') ||
       host === 'dataflux.cn' ||
