@@ -728,10 +728,27 @@ export async function fetchObservabilityConfigFromVault(
       throw new VaultKvError(redactSecrets(err.message, secretsToRedact), err.statusCode, err.code)
     }
     const isTimeout = err instanceof Error && err.name === 'AbortError'
+    if (isTimeout) {
+      throw new VaultKvError(
+        redactSecrets(err, secretsToRedact),
+        504,
+        'vault_timeout',
+      )
+    }
+    const cause = err instanceof Error ? (err as Error & { readonly cause?: unknown }).cause : undefined
+    let causeDetail = ''
+    if (cause && typeof cause === 'object') {
+      const code = typeof (cause as { code?: unknown }).code === 'string' ? (cause as { code: string }).code : undefined
+      const msg = typeof (cause as { message?: unknown }).message === 'string' ? (cause as { message: string }).message : undefined
+      const detail = code || msg
+      if (detail) {
+        causeDetail = ` (${redactSecrets(detail, secretsToRedact)})`
+      }
+    }
     throw new VaultKvError(
-      redactSecrets(err, secretsToRedact),
-      isTimeout ? 504 : 502,
-      isTimeout ? 'vault_timeout' : 'vault_request_failed',
+      `Vault request to ${connection.vaultHost} failed${causeDetail}: ${redactSecrets(err, secretsToRedact)}`,
+      502,
+      'vault_request_failed',
     )
   } finally {
     clearTimeout(timer)

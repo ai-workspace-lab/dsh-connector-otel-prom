@@ -298,4 +298,29 @@ describe('vault-kv path resolution and redaction', () => {
     expect(cfg.datawayUrl).toBe('https://cn6-openway.guance.com')
     expect(redactSecrets(`url=https://cn6-openway.guance.com?token=${fakeToken} X-Token=${fakeToken}`)).not.toContain(fakeToken)
   })
+
+  it('includes Vault host and cause code in network failure diagnostics without leaking token', async () => {
+    const fakeVaultToken = 'hvs.secret-vault-token-999'
+    const fetchNetworkErr = vi.fn<typeof fetch>(async () => {
+      throw Object.assign(new TypeError('fetch failed'), {
+        cause: { code: 'ECONNREFUSED' },
+      })
+    })
+
+    await expect(
+      fetchObservabilityConfigFromVault({
+        vaultUrl: 'http://127.0.0.1:8200',
+        vaultToken: fakeVaultToken,
+        fetchFn: fetchNetworkErr,
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const vaultErr = err as { code?: string; statusCode?: number; message?: string }
+      expect(vaultErr.code).toBe('vault_request_failed')
+      expect(vaultErr.statusCode).toBe(502)
+      expect(vaultErr.message).toContain('127.0.0.1:8200')
+      expect(vaultErr.message).toContain('ECONNREFUSED')
+      expect(vaultErr.message).not.toContain(fakeVaultToken)
+      return true
+    })
+  })
 })
