@@ -7,6 +7,12 @@ Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertm
 
 ![OTel / PromQL connector status card in XWorkmate](assets/screenshot-1.jpg)
 
+## Quick Prompt（C+V 直接执行）
+
+```text
+使用 obs_promql_query 和 obs_alertmanager_alerts 核查最近 30 分钟生产服务活跃告警与 5xx 趋势，列出影响面最大的 Top 3 异常。
+```
+
 ## TL;DR 快速配置
 
 当 **Bot 团队** 卡片显示 `Vault token is not configured in Host credentials (connectors/vault-server)` 与 `METRICS / LOGS / TRACES / ALERTMANAGER: 未配置` 时，按下面 2 步完成配置：
