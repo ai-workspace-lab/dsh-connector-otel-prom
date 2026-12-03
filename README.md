@@ -2,6 +2,11 @@
 
 Optional standalone OpenTelemetry / Prometheus / VictoriaMetrics / Loki / Alertmanager connector plugin for **DeepSeek Harness (`dsh`)** and **XWorkmate**.
 
+
+## Screenshots
+
+![OTel / PromQL connector status card in XWorkmate](assets/screenshot-1.jpg)
+
 ## TL;DR 快速配置
 
 当 **Bot 团队** 卡片显示 `Vault token is not configured in Host credentials (connectors/vault-server)` 与 `METRICS / LOGS / TRACES / ALERTMANAGER: 未配置` 时，按下面 2 步完成配置：
